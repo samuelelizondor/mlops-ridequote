@@ -96,7 +96,7 @@ RideQuote's trip-time pipeline: one command loads, cleans, validates, splits by 
 
 ```bash
 conda env create -f environment.yml
-conda activate ridequote-trip-time
+conda activate mlops-ridequote
 ```
 
 ### Data
