@@ -98,6 +98,7 @@ RideQuote's trip-time pipeline: one command loads, cleans, validates, splits by 
 
 | What | Link |
 | --- | --- |
+| Final presentation: video and slides (Google Drive) | [RideQuote final presentation](https://drive.google.com/drive/folders/1ymkJQVT1Inf6iSnvNRFQsmx8GZETftYa) |
 | Live API (Render): try it at `/docs` | [mlops-ridequote.onrender.com/docs](https://mlops-ridequote.onrender.com/docs) |
 | Experiment tracking and model registry (W&B) | [wandb.ai/samuelelizondor-mlops/mlops-ridequote](https://wandb.ai/samuelelizondor-mlops/mlops-ridequote) |
 | Data versions (DagsHub) | [dagshub.com/samuelelizondor/mlops-ridequote](https://dagshub.com/samuelelizondor/mlops-ridequote) |
@@ -265,6 +266,7 @@ Application releases (Git tag, image tag) and model versions (W&B) are numbered 
 | --- | --- | --- | --- | --- | --- |
 | 2.0.0 | 2026-12-03 | `trip_time_model:v1` | `01-hgb-mean-baseline` | 3.58 min, 58.3%, 5.5%, -0.93 | First release, the plain-mean baseline (`loss: squared_error`): DVC data, gated and tracked training, prediction API with prediction logs, Docker image, CI, and release to Render with rollback by tag. 1.0.0 was the part-one batch pipeline (no deployment) |
 | 2.1.0 | 2026-12-03 | `trip_time_model:v0` | `02-hgb-quantile-0.58-candidate` | 3.55 min, 58.6%, 5.4%, -0.86 | The quantile 0.58 candidate (`loss: quantile`), better than 2.0.0 on all four validation metrics. The file is identical to `v0`, first registered by an earlier run (`worldly-valley-1`): W&B reuses a version when the content is the same, so there is no `v2`, and `v0`'s metadata now names this run's commit |
+| 2.1.1 | 2026-12-03 | `trip_time_model:v0` | `02-hgb-quantile-0.58-candidate` | 3.55 min, 58.6%, 5.4%, -0.86 | Documentation and CI only, same model as 2.1.0: model card, rollback log with the rehearsal on the live service, a detect-secrets scan in CI, and the link to the final presentation |
 
 ### Structure
 
