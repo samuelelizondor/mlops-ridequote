@@ -236,9 +236,9 @@ Rollback log (rehearsals and real rollbacks, newest first):
 
 | Date | From | Back to | Why |
 | --- | --- | --- | --- |
-| 2026-12-03 | `v1.1.0` (`trip_time_model:v0`) | `v1.0.1` (`trip_time_model:v1`) | Rehearsal. [Run 47045565635](https://github.com/samuelelizondor/ridequote-trip-time/actions/runs/47045565635): only `deploy` ran, Render redeployed the image `1.0.1` and the live smoke test passed in about a minute; `/health` showed `trip_time_model:v1` and commit `e4ea1b8`, and `prod` moved back to v1. Rolled forward with tag `v1.1.0` ([run 47046007933](https://github.com/samuelelizondor/ridequote-trip-time/actions/runs/47046007933)) and `prod` returned to v0 |
+| 2026-12-03 | `v2.1.0` (`trip_time_model:v0`) | `v2.0.0` (`trip_time_model:v1`) | Rehearsal. [Run 47140407440](https://github.com/samuelelizondor/mlops-ridequote/actions/runs/47140407440): only `deploy` ran, Render redeployed the image `2.0.0` and the live smoke test passed, 43 s from start to finish; `/health` showed `trip_time_model:v1` and commit `7937bc2`, and `prod` moved back to v1. Rolled forward with tag `v2.1.0` ([run 47141153708](https://github.com/samuelelizondor/mlops-ridequote/actions/runs/47141153708), 61 s): `/health` showed `trip_time_model:v0` and commit `3e37a0e`, and `prod` returned to v0 |
 
-To see a batch of prediction logs right away, send 20 bookings in one request: `curl -s -X POST https://ridequote-trip-time.onrender.com/predict -H "Content-Type: application/json" --data @scripts/monitoring_request.json`. Copy the response's `x-correlation-id` header (add `-i` to see it), then find it in W&B (job type `prediction-logs`, table `prediction_logs`) and in Render > Logs.
+To see a batch of prediction logs right away, send 20 bookings in one request: `curl -s -X POST https://mlops-ridequote.onrender.com/predict -H "Content-Type: application/json" --data @scripts/monitoring_request.json`. Copy the response's `x-correlation-id` header (add `-i` to see it), then find it in W&B (job type `prediction-logs`, table `prediction_logs`) and in Render > Logs.
 
 ### Model card
 
@@ -254,8 +254,8 @@ To see a batch of prediction logs right away, send 20 bookings in one request: `
 | Gate result, test | mae 3.42 min, on-time 60.0%, big misses 4.9%, bias -0.76; test/validation mae 0.96: met |
 | Final check, March 2024 | mae 3.79 min, on-time 57.6%, big misses 6.7%, bias -1.13: `bias` and `on_time_share` not met (quotes drift short a month later) |
 | Limits | Public TLC trips stand in for RideQuote's own; one winter month of training data; quotes drift short over time; weaker in outer boroughs (Queens bias -2.2); bookings in unknown zones get a quote with the distance filled in from training data; no retraining or drift monitoring yet ([Open gaps](#open-gaps)) |
-| Version served | `trip_time_model:v0`, aliased `prod` in W&B, live since release 1.1.0. A release image holds the version `prod` pointed to when it was built; `/health` reports it |
-| Lineage | v0 was trained at commit `8ec187a` on raw data md5 `1e8565fc66e4aca1a8379cbfcf37c742` (the `.dvc` pointer's); its file md5 `c88b14afc2af5572348390485384e7ec` is the model's in `dvc.lock` |
+| Version served | `trip_time_model:v0`, aliased `prod` in W&B, live since release 2.1.0. A release image holds the version `prod` pointed to when it was built; `/health` reports it |
+| Lineage | v0's W&B metadata names commit `5cfa9e0` (the training commit of #28, squash-merged into `dev` as `c2f7fce`) and raw data md5 `1e8565fc66e4aca1a8379cbfcf37c742` (the `.dvc` pointer's); its file md5 `c88b14afc2af5572348390485384e7ec` is the model's in `dvc.lock` |
 
 ### Changelog
 
