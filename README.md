@@ -45,11 +45,11 @@ Releases: 2.0.0 shipped a plain-mean baseline (the same gradient boosting with s
 
 ### Solution
 
-The rider sees an estimated trip time in minutes on the booking screen, to decide whether to book now and when to leave. The model predicts `duration_min` in real time on each quote request, using gradient boosting aimed slightly above the median (quantile 0.58), because short quotes are the pain. Quantile loss is the same absolute error the gates measure, weighted toward short quotes: a minute too short counts 0.58 and a minute too long counts 0.42, so when the model is unsure it leans a little long instead of short.
+The rider sees an estimated trip time in minutes on the booking screen, to decide whether to book now and when to leave. The model predicts `duration_min` in real time on each quote request, using gradient boosting aimed slightly above the median (quantile 0.58), because short quotes are the pain. Quantile loss is the same absolute error the gates measure, weighted toward short quotes: a minute too short counts 0.58 and a minute too long counts 0.42, so when the model is unsure it leans a little long instead of short. The [booking app](#booking-app) shows this quote to riders, with the same route at every hour of the day to help them choose when to leave.
 
 Inputs, all known at booking: pickup and drop-off zone, requested pickup time and passenger count. Derived from these: zone distance, borough, airport flags and typical times per route and time of day, learned from training trips only.
 
-Bookings with an unknown pickup or drop-off zone are still quoted by the model, with the missing distance filled in from training data. If the model service is down, the app would fall back to today's lookup quote; that fallback is part of the production plan, not this pipeline. If a zone pair was rarely seen in training, the screen shows a range instead of a single number. The estimate is information only: it sets no price or dispatch order.
+Bookings with an unknown pickup or drop-off zone are still quoted by the model, with the missing distance filled in from training data. If the model service is down, the app would fall back to today's lookup quote; that fallback is part of the production plan, not this pipeline. If a zone pair was rarely seen in training, the production screen would show a range instead of a single number (not in the booking app yet). The estimate is information only: it sets no price or dispatch order.
 
 ### Data
 
@@ -90,6 +90,7 @@ Scales to: green taxis and for-hire vehicles, and other cities with zone-based t
 - Product owner to confirm the ±3 min tolerance, bias range and 10% rule
 - Pilot to confirm the break-even assumptions
 - Check performance on summer trips before the first summer
+- Prediction logs go to W&B only in batches of 20 or at shutdown: also send them on a timer (for example every 60 s), so a quiet service does not lose quotes when Render puts it to sleep
 - Not implemented in this project (production plan): the client pilot, lookup fallback when the model is down, monthly retraining, per-borough monitoring, range display and summer check
 
 ## 2. How to use
@@ -102,6 +103,7 @@ RideQuote's trip-time pipeline: one command loads, cleans, validates, splits by 
 | --- | --- |
 | Final presentation: video and slides (Google Drive) | [RideQuote final presentation](https://drive.google.com/drive/folders/1ymkJQVT1Inf6iSnvNRFQsmx8GZETftYa) |
 | Live API (Render): try it at `/docs` | [mlops-ridequote.onrender.com/docs](https://mlops-ridequote.onrender.com/docs) |
+| Booking app (Lovable): sign in with an account in the IE University workspace ([Booking app](#booking-app)) | [ridequote.lovable.app](https://ridequote.lovable.app) |
 | Experiment tracking and model registry (W&B) | [wandb.ai/samuelelizondor-mlops/mlops-ridequote](https://wandb.ai/samuelelizondor-mlops/mlops-ridequote) |
 | Data versions (DagsHub) | [dagshub.com/samuelelizondor/mlops-ridequote](https://dagshub.com/samuelelizondor/mlops-ridequote) |
 | Releases and their images | [GitHub Releases](https://github.com/samuelelizondor/mlops-ridequote/releases), [GHCR package](https://github.com/samuelelizondor/mlops-ridequote/pkgs/container/mlops-ridequote) |
@@ -165,8 +167,18 @@ curl -s -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json
 - No ML logic in the API: each booking is cleaned, validated and scored with the same functions and model as `python -m src.main`, so a live quote equals the batch quote of the same booking (tested).
 - The API serves `models/model.joblib` by default. With `MODEL_SOURCE=wandb` in `.env`, it serves the W&B version that carries the alias `prod` instead (`WANDB_MODEL_ALIAS` changes the alias).
 - Prediction logs: every quote is kept in memory with its booking, model version, correlation ID, time and latency. Once 20 are waiting (`api.log_batch_size` in `config.yaml`), they all go to W&B after the response, as the table `prediction_logs` in a run of job type `prediction-logs` (filter the project's runs by job type to see them). Stopping the API tries to send whatever is still waiting; on Render the container can stop before that upload finishes, so those last rows can be lost (it happened to the deploy smoke tests' quotes). Refused requests (422) log nothing.
-- Tracing a complaint back to its source: the quote's `X-Correlation-ID` finds its row in the W&B table `prediction_logs`, which names the model version; that version's metadata names the Git commit and the raw data md5 it was trained with (see the [Model card](#model-card)).
+- Tracing a complaint back to its source: the quote's `X-Correlation-ID` finds its row in the W&B table `prediction_logs`, which names the model version; that version's metadata names the Git commit and the raw data md5 it was trained with (see the [Model card](#model-card)). In the booking app, the rider's quote ref is the first 8 characters of that ID.
 - Logging never blocks or breaks a quote: without `WANDB_API_KEY`, or with W&B unreachable, the batch is dropped with a warning in the log. With `WANDB_MODE=disabled`, nothing is sent. A crash loses the rows still waiting: this is monitoring, not an audit record.
+- Where a row came from, by its `trip_id`: `web-...` is a rider's quote in the booking app; `chart-...-h00` to `-h23` are the 24 hypothetical quotes behind the app's chart, all under one correlation ID; IDs like `2024-02-0000806` are February bookings sent by the deploy smoke test and the monitoring request (`scripts/sample_request.json`, `scripts/monitoring_request.json`). Leave the `chart-` rows out when counting demand or checking bias and drift. No log row is ever used for training: training reads only `data/raw/`.
+- Known limitation: since logs go to W&B in batches of 20 or at shutdown, a single quote on a quiet service waits in memory and can be lost when Render puts the service to sleep. A booking-app quote creates 25 rows (1 quote and 24 for the chart), so it is sent at once; a single quote from `/docs` is not. Sending on a timer as well is an [open gap](#open-gaps).
+
+### Booking app
+
+[ridequote.lovable.app](https://ridequote.lovable.app) is the rider's booking screen, built with Lovable outside this repository. A rider picks the pickup and drop-off zones, now or a scheduled pickup time, and the passengers (or "Not sure"); "Try a random example" fills the form. The app shows the trip time, the arrival time, a "Book this ride" confirmation (a demo: no taxi is dispatched, and booking sends nothing to the API) and a chart of the same route at every hour of the day.
+
+- It calls this live API, `POST /predict` with the same booking fields, from a Lovable server function; the API address is a Lovable secret. The browser never calls Render, so the API needed no change and no CORS setting. The chart's 24 quotes go in one request (the API takes up to 1,000 bookings): one call, and one wait if the service is asleep. The app waits up to 90 s for that wake-up; the 0.2 s timeout with fallback to the lookup is the production plan ([Value, cost and risks](#value-cost-and-risks)).
+- Riders see a quote ref (the first 8 characters of the request's `X-Correlation-ID`). Support adds `?staff=1` to the URL to see the model version, Git commit, full request ID, response time, raw response and a link to W&B.
+- Access: only accounts in the IE University Lovable workspace, because that workspace does not allow public publishing. The live API and its `/docs` stay open to everyone.
 
 ### Run in Docker
 
@@ -271,6 +283,7 @@ Application releases (Git tag, image tag) and model versions (W&B) are numbered 
 | 2.0.0 | 2026-12-03 | `trip_time_model:v1` | `01-hgb-mean-baseline` | 3.58 min, 58.3%, 5.5%, -0.93 | First release, the plain-mean baseline (`loss: squared_error`): DVC data, gated and tracked training, prediction API with prediction logs, Docker image, CI, and release to Render with rollback by tag. 1.0.0 was the part-one batch pipeline (no deployment) |
 | 2.1.0 | 2026-12-03 | `trip_time_model:v0` | `02-hgb-quantile-0.58-candidate` | 3.55 min, 58.6%, 5.4%, -0.86 | The quantile 0.58 candidate (`loss: quantile`), better than 2.0.0 on all four validation metrics. The file is identical to `v0`, first registered by an earlier run (`worldly-valley-1`): W&B reuses a version when the content is the same, so there is no `v2`, and `v0`'s metadata now names this run's commit |
 | 2.1.1 | 2026-12-03 | `trip_time_model:v0` | `02-hgb-quantile-0.58-candidate` | 3.55 min, 58.6%, 5.4%, -0.86 | Documentation and CI only, same model as 2.1.0: model card, rollback log with the rehearsal on the live service, a detect-secrets scan in CI, and the link to the final presentation |
+| 2.1.2 | 2026-12-03 | `trip_time_model:v0` | `02-hgb-quantile-0.58-candidate` | 3.55 min, 58.6%, 5.4%, -0.86 | Documentation only, same model as 2.1.0: the booking app (link, access, staff view), the `trip_id` labels in the prediction logs, and the batch upload limit with its open gap |
 
 ### Structure
 
