@@ -136,7 +136,7 @@ def test_integration_config_and_raw_data_pointer_feed_tracking():
     settings = load_config(CONFIG_PATH, required_sections=("paths", "wandb"))
     wandb_settings = settings["wandb"]
     assert isinstance(wandb_settings["enabled"], bool)
-    assert wandb_settings["project"] == "ridequote-trip-time"
+    assert wandb_settings["project"] == "mlops-ridequote"
     assert wandb_settings["model_name"]
     md5 = tracking.dvc_md5(CONFIG_PATH.parent / settings["paths"]["raw_data"])
     assert len(md5) == 32 and int(md5, 16) >= 0
