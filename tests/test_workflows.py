@@ -81,7 +81,7 @@ def test_unit_rollback_redeploys_an_existing_image_without_rebuilding(deploy):
         assert jobs[name]["if"] == "github.event_name == 'release'", name
     assert "github.event_name == 'workflow_dispatch'" in jobs["deploy"]["if"]
     deploy_steps = _steps_text(jobs["deploy"])
-    assert "${TAG#v}" in deploy_steps  # release v1.0.0 -> image 1.0.0
+    assert "${TAG#v}" in deploy_steps  # release v2.0.0 -> image 2.0.0
     assert "scripts/smoke_test.py" in deploy_steps
 
 

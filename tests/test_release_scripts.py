@@ -81,7 +81,7 @@ def test_unit_fetch_bakes_the_prod_version_and_hands_it_to_the_workflow(
     version = fetch.main(["--output", str(output)], api=api)
 
     assert version == "trip_time_model:v1"
-    assert api.requests == ["test-entity/ridequote-trip-time/trip_time_model:prod"]
+    assert api.requests == ["test-entity/mlops-ridequote/trip_time_model:prod"]
     assert output.read_bytes() == b"model"
     output_file = release_env / "github_output.txt"
     assert output_file.read_text() == "model_version=trip_time_model:v1\n"
