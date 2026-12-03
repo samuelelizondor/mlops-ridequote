@@ -94,7 +94,7 @@ jobs:
       - name: Install the exact environment from conda-lock.yml
         run: |
           conda install -n base -c conda-forge conda-lock=4.1.0 -y
-          conda-lock install --name ridequote-trip-time conda-lock.yml
+          conda-lock install --name mlops-ridequote conda-lock.yml
 
       # Pull requests from forks get no secrets: open pull requests from branches of this repository
       - name: Pull the data version recorded in Git (DagsHub)
@@ -102,7 +102,7 @@ jobs:
           DAGSHUB_USER: ${{ vars.DAGSHUB_USER }}
           DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
         run: |
-          conda activate ridequote-trip-time
+          conda activate mlops-ridequote
           dvc remote modify dagshub --local auth basic
           dvc remote modify dagshub --local user "$DAGSHUB_USER"
           dvc remote modify dagshub --local password "$DAGSHUB_TOKEN"
@@ -111,7 +111,7 @@ jobs:
       # dvc.lock must describe this commit: changed code, config or data without dvc repro fails here
       - name: dvc.lock matches the code, settings and data of this commit
         run: |
-          conda activate ridequote-trip-time
+          conda activate mlops-ridequote
           dvc status --json pipeline > "$RUNNER_TEMP/dvc_status.json"
           python - "$RUNNER_TEMP/dvc_status.json" <<'EOF'
           import json, sys
@@ -125,7 +125,7 @@ jobs:
       # Reproducibility: the same data and code must pass the same gates (outputs are not in Git)
       - name: Run the pipeline with DVC (every quality gate runs here)
         run: |
-          conda activate ridequote-trip-time
+          conda activate mlops-ridequote
           dvc repro
 
       - name: Write the gate results to the run summary
@@ -149,7 +149,7 @@ jobs:
 
       - name: Tests with branch coverage (at least 90 %)
         run: |
-          conda activate ridequote-trip-time
+          conda activate mlops-ridequote
           pytest --cov=src --cov-branch --cov-report=term-missing --cov-report=xml --cov-fail-under=90
 
       - name: Keep the evidence, pass or fail
