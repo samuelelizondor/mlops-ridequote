@@ -101,7 +101,7 @@ conda activate ridequote-eta
 
 ### Data
 
-The data lives on [DagsHub](https://dagshub.com/samuelelizondor/ridequote-trip-time), versioned with DVC. Git keeps only the small `.dvc` pointer files; the CSVs themselves are git-ignored. Fetch the versions recorded in this commit:
+The data lives on [DagsHub](https://dagshub.com/samuelelizondor/mlops-ridequote), versioned with DVC. Git keeps only the small `.dvc` pointer files; the CSVs themselves are git-ignored. Fetch the versions recorded in this commit:
 
 ```bash
 dvc pull
