@@ -18,7 +18,7 @@ Target level: pipeline. Training is reproducible and tested, CI runs the tests a
 
 ### Problem and baseline
 
-Riders get unreliable trip-time quotes because today's quote is one fixed median per zone pair: the same time at 8 a.m. on a Tuesday as at 10 p.m. on a Saturday. The product team feels this as complaints and cancelled bookings. The lookup's average error is 4.9 min for morning pickups and 5.2 min at midday, against 3.5 min late in the evening.
+Riders get unreliable trip-time quotes because today's quote is one fixed median per zone pair: the same time at 8 a.m. on a Tuesday as at 10 p.m. on a Saturday. The product team feels this as complaints and cancelled bookings. The lookup's average error is worst when riders are in a hurry: 4.9 min for morning pickups (6 to 10 a.m.) and 5.2 min at midday (10 a.m. to 4 p.m.), against 4.3 min at night (midnight to 6 a.m.), 4.4 min in the evening (4 to 8 p.m.) and 3.5 min late in the evening (8 p.m. to midnight) (January 2024 validation trips; the bands are `time_band_edges` in `config.yaml`).
 
 Baseline (today's lookup, built from training trips only, scored on the time-ordered validation split, January 2024): on-time quotes (within ±3 min) 53.0%, big misses (more than 10 min off) 10.0%, mae 4.56 min, bias -2.22 min (quotes run short).
 
@@ -45,7 +45,7 @@ Releases: 2.0.0 shipped a plain-mean baseline (the same gradient boosting with s
 
 ### Solution
 
-The rider sees an estimated trip time in minutes on the booking screen, to decide whether to book now and when to leave. The model predicts `duration_min` in real time on each quote request, using gradient boosting aimed slightly above the median (quantile 0.58), because short quotes are the pain.
+The rider sees an estimated trip time in minutes on the booking screen, to decide whether to book now and when to leave. The model predicts `duration_min` in real time on each quote request, using gradient boosting aimed slightly above the median (quantile 0.58), because short quotes are the pain. Quantile loss is the same absolute error the gates measure, weighted toward short quotes: a minute too short counts 0.58 and a minute too long counts 0.42, so when the model is unsure it leans a little long instead of short.
 
 Inputs, all known at booking: pickup and drop-off zone, requested pickup time and passenger count. Derived from these: zone distance, borough, airport flags and typical times per route and time of day, learned from training trips only.
 
@@ -70,6 +70,8 @@ Benefit (February 2024, preliminary, stand-in data): against today's lookup, mae
 Cost (estimates): about 105,000 EUR to build and release (131 person-days) and about 11,000 EUR to run in year one.
 
 Break-even scenario (assumptions: 3 EUR per completed booking, 300,000 bookings per month): about 3,200 extra completed bookings per month (+1.1 points) pays back in 12 months. The client tests this in a pilot where 10% of riders see the model's quotes, and stops if the gain is not reached.
+
+When this is not worth it: a notebook is enough for a one-off analysis, or when nobody acts on the quote in real time. The pipeline pays off when a model makes decisions every minute for real customers.
 
 | Risk | Mitigation |
 | --- | --- |
@@ -98,6 +100,7 @@ RideQuote's trip-time pipeline: one command loads, cleans, validates, splits by 
 
 | What | Link |
 | --- | --- |
+| Final presentation: video and slides (Google Drive) | [RideQuote final presentation](https://drive.google.com/drive/folders/1ymkJQVT1Inf6iSnvNRFQsmx8GZETftYa) |
 | Live API (Render): try it at `/docs` | [mlops-ridequote.onrender.com/docs](https://mlops-ridequote.onrender.com/docs) |
 | Experiment tracking and model registry (W&B) | [wandb.ai/samuelelizondor-mlops/mlops-ridequote](https://wandb.ai/samuelelizondor-mlops/mlops-ridequote) |
 | Data versions (DagsHub) | [dagshub.com/samuelelizondor/mlops-ridequote](https://dagshub.com/samuelelizondor/mlops-ridequote) |
@@ -161,7 +164,8 @@ curl -s -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json
 - 422: a missing, extra or mistyped field (the Pydantic contract), or a value the data checks refuse, such as an unknown zone or an unreadable pickup time.
 - No ML logic in the API: each booking is cleaned, validated and scored with the same functions and model as `python -m src.main`, so a live quote equals the batch quote of the same booking (tested).
 - The API serves `models/model.joblib` by default. With `MODEL_SOURCE=wandb` in `.env`, it serves the W&B version that carries the alias `prod` instead (`WANDB_MODEL_ALIAS` changes the alias).
-- Prediction logs: every quote is kept in memory with its booking, model version, correlation ID, time and latency. Once 20 are waiting (`api.log_batch_size` in `config.yaml`), they all go to W&B after the response, as the table `prediction_logs` in a run of job type `prediction-logs` (filter the project's runs by job type to see them). Stopping the API sends whatever is still waiting. Refused requests (422) log nothing.
+- Prediction logs: every quote is kept in memory with its booking, model version, correlation ID, time and latency. Once 20 are waiting (`api.log_batch_size` in `config.yaml`), they all go to W&B after the response, as the table `prediction_logs` in a run of job type `prediction-logs` (filter the project's runs by job type to see them). Stopping the API tries to send whatever is still waiting; on Render the container can stop before that upload finishes, so those last rows can be lost (it happened to the deploy smoke tests' quotes). Refused requests (422) log nothing.
+- Tracing a complaint back to its source: the quote's `X-Correlation-ID` finds its row in the W&B table `prediction_logs`, which names the model version; that version's metadata names the Git commit and the raw data md5 it was trained with (see the [Model card](#model-card)).
 - Logging never blocks or breaks a quote: without `WANDB_API_KEY`, or with W&B unreachable, the batch is dropped with a warning in the log. With `WANDB_MODE=disabled`, nothing is sent. A crash loses the rows still waiting: this is monitoring, not an audit record.
 
 ### Run in Docker
@@ -176,7 +180,7 @@ docker run --rm -p 8000:8000 ridequote-api
 Then call it with the same `curl` as above, or open http://127.0.0.1:8000/docs.
 
 - Packages come from `conda-lock.yml`, pruned to what serving imports (Python, pandas, NumPy, scikit-learn, joblib, PyYAML, python-dotenv, W&B, FastAPI, Pydantic, Uvicorn); pytest, DVC and the notebook tools stay out.
-- `.dockerignore` is an allow-list: only the files the API reads reach the build. No data, tests, notebooks, logs, workflows or `.env`.
+- `.dockerignore` is an allow-list: only the files the API reads reach the build. No trip data, tests, notebooks, logs, workflows or `.env`. The one data file is the zone table (`data/reference/taxi_zones.csv`, 265 zones, 20 KB): every quote needs it for the zone distance, boroughs and airport flags.
 - The build fails if the API cannot import or the model cannot load in the image.
 - Runs as a regular user. Docker marks the container healthy only while `/health` answers 200 (`docker ps`).
 - Listens on `PORT` (8000 unless set; Render sets it). Release builds add `--build-arg MODEL_VERSION=trip_time_model:vN --build-arg GIT_COMMIT=<sha>`, which `/health` reports.
@@ -193,7 +197,7 @@ flake8 --isolated --max-line-length=120 --extend-ignore=E203 src tests
 
 `.github/workflows/ci.yml` runs on every pull request to `dev` or `main` and on every push to `main`. `dev` and `main` accept a merge only when both checks pass:
 
-- `lint`: the flake8 command above, in seconds.
+- `lint`: the flake8 command above, then `detect-secrets scan` (1.5.0, the grader's scanner) on every tracked file, in seconds. Any finding fails the job and names the file and line, never the value. `conda-lock.yml` (package checksums) and the `.dvc` pointers (data md5s) are skipped: their hashes are public.
 - `test-and-build`: rebuilds the environment from `conda-lock.yml`, pulls the data with DVC, stops if `dvc.lock` no longer matches the code, settings or data (run `dvc repro` and commit `dvc.lock`), runs `dvc repro` with W&B off (every quality gate), runs the tests with at least 90 % branch coverage, and builds the Docker image.
 
 Each run's Summary shows the gate results; its artifact keeps `logs/pipeline.log`, `reports/predictions.csv`, `coverage.xml` and `dvc.lock` for 30 days. The model CI trains is only evidence that the pipeline still reproduces: it is never uploaded or deployed. CI reads the data with a DagsHub token, set once per repository:
@@ -236,9 +240,26 @@ Rollback log (rehearsals and real rollbacks, newest first):
 
 | Date | From | Back to | Why |
 | --- | --- | --- | --- |
-| (none yet) | | | |
+| 2026-12-03 | `v2.1.0` (`trip_time_model:v0`) | `v2.0.0` (`trip_time_model:v1`) | Rehearsal. [Run 47140407440](https://github.com/samuelelizondor/mlops-ridequote/actions/runs/47140407440): only `deploy` ran, Render redeployed the image `2.0.0` and the live smoke test passed, 43 s from start to finish; `/health` showed `trip_time_model:v1` and commit `7937bc2`, and `prod` moved back to v1. Rolled forward with tag `v2.1.0` ([run 47141153708](https://github.com/samuelelizondor/mlops-ridequote/actions/runs/47141153708), 61 s): `/health` showed `trip_time_model:v0` and commit `3e37a0e`, and `prod` returned to v0 |
 
-To see a batch of prediction logs right away, send 20 bookings in one request: `curl -s -X POST https://<service>.onrender.com/predict -H "Content-Type: application/json" --data @scripts/monitoring_request.json`. Copy the response's `x-correlation-id` header (add `-i` to see it), then find it in W&B (job type `prediction-logs`, table `prediction_logs`) and in Render > Logs.
+To see a batch of prediction logs right away, send 20 bookings in one request: `curl -s -X POST https://mlops-ridequote.onrender.com/predict -H "Content-Type: application/json" --data @scripts/monitoring_request.json`. Copy the response's `x-correlation-id` header (add `-i` to see it), then find it in W&B (job type `prediction-logs`, table `prediction_logs`) and in Render > Logs.
+
+### Model card
+
+| Item | Value |
+| --- | --- |
+| Model | `HistGradientBoostingRegressor` with quantile loss at 0.58 (aimed slightly above the median, because short quotes make riders late), 300 iterations, learning rate 0.1, saved with its preprocessing as one scikit-learn Pipeline |
+| Target and output | `duration_min`, drop-off time minus pickup time; the API returns `predicted_duration_min`, in minutes, rounded to one decimal |
+| Inputs | Known at booking only: pickup and drop-off zone, requested pickup time, passenger count. Derived: straight-line zone distance, hour, weekday, weekend, boroughs, airport and same-zone flags, and typical trip times per zone, zone pair and time band (target-encoded in 5 folds, training rows only) |
+| Intended use | The trip-time estimate on the booking screen, for information only: it sets no price or dispatch order |
+| Training data | NYC TLC yellow taxi, January 2024: 200,000 sampled trips, 193,136 after cleaning, split by time 70/15/15 (135,194 train, 28,971 validation, 28,971 test); versioned with DVC on DagsHub |
+| Metric and gates | `mae` <= 4.10 min, `on_time_share` (within ±3 min) >= 57.7%, `big_miss_share` (over 10 min off) <= 9.0%, `bias` -1.0 to +2.0 min, test mae <= 1.05 x validation mae ([Goal and success metrics](#goal-and-success-metrics)) |
+| Gate result, validation | mae 3.55 min, on-time 58.6%, big misses 5.4%, bias -0.86: every gate met |
+| Gate result, test | mae 3.42 min, on-time 60.0%, big misses 4.9%, bias -0.76; test/validation mae 0.96: met |
+| Final check, March 2024 | mae 3.79 min, on-time 57.6%, big misses 6.7%, bias -1.13: `bias` and `on_time_share` not met (quotes drift short a month later) |
+| Limits | Public TLC trips stand in for RideQuote's own; one winter month of training data; quotes drift short over time; weaker in outer boroughs (Queens bias -2.2); bookings in unknown zones get a quote with the distance filled in from training data; no retraining or drift monitoring yet ([Open gaps](#open-gaps)) |
+| Version served | `trip_time_model:v0`, aliased `prod` in W&B, live since release 2.1.0. A release image holds the version `prod` pointed to when it was built; `/health` reports it |
+| Lineage | v0's W&B metadata names commit `5cfa9e0` (the training commit of #28, squash-merged into `dev` as `c2f7fce`) and raw data md5 `1e8565fc66e4aca1a8379cbfcf37c742` (the `.dvc` pointer's); its file md5 `c88b14afc2af5572348390485384e7ec` is the model's in `dvc.lock` |
 
 ### Changelog
 
@@ -246,48 +267,61 @@ Application releases (Git tag, image tag) and model versions (W&B) are numbered 
 
 | Release | Date | Model (W&B) | W&B run | Validation (mae, on-time, big misses, bias) | Change |
 | --- | --- | --- | --- | --- | --- |
+| 1.0.0 | 2026-11-11 | none: a local `models/model.joblib`, before the W&B registry | none: before W&B tracking | 3.55 min, 58.6%, 5.4%, -0.86 | Part one: the batch pipeline (`python -m src.main`) with the quantile 0.58 model, quality gates and tests. No API, image or deployment, so no GitHub release |
 | 2.0.0 | 2026-12-03 | `trip_time_model:v1` | `01-hgb-mean-baseline` | 3.58 min, 58.3%, 5.5%, -0.93 | First release, the plain-mean baseline (`loss: squared_error`): DVC data, gated and tracked training, prediction API with prediction logs, Docker image, CI, and release to Render with rollback by tag. 1.0.0 was the part-one batch pipeline (no deployment) |
 | 2.1.0 | 2026-12-03 | `trip_time_model:v0` | `02-hgb-quantile-0.58-candidate` | 3.55 min, 58.6%, 5.4%, -0.86 | The quantile 0.58 candidate (`loss: quantile`), better than 2.0.0 on all four validation metrics. The file is identical to `v0`, first registered by an earlier run (`worldly-valley-1`): W&B reuses a version when the content is the same, so there is no `v2`, and `v0`'s metadata now names this run's commit |
+| 2.1.1 | 2026-12-03 | `trip_time_model:v0` | `02-hgb-quantile-0.58-candidate` | 3.55 min, 58.6%, 5.4%, -0.86 | Documentation and CI only, same model as 2.1.0: model card, rollback log with the rehearsal on the live service, a detect-secrets scan in CI, and the link to the final presentation |
 
 ### Structure
 
 ```text
-config.yaml        every setting: paths, cleaning rules, features, model, gates
-dvc.yaml           the pipeline as one DVC stage (paths read from config.yaml)
-dvc.lock           md5 of the data, code, settings and outputs of the last run
-.github/workflows/ci.yml  CI on every pull request: lint, dvc.lock check, pipeline, tests, image build
-.github/workflows/deploy.yml  release: guard, CI, image with the prod model, push to GHCR, deploy to Render; rollback by tag
-.github/workflows/release-guard.yml  a release tag must be on main
-environment.yml    packages, readable list (conda-lock.yml is generated from it)
-conda-lock.yml     exact packages per platform: laptop, Docker, CI
-Dockerfile         the API image: locked packages, serving code, one model
-.dockerignore      allow-list of the files the image may contain
-data/**/*.dvc      DVC pointers to the CSVs on DagsHub
-src/main.py        orchestrator: python -m src.main
-src/config.py      loads config.yaml
-src/logger.py      logging setup: terminal and log file, one format
-src/tracking.py    W&B: run, metrics, gate results, model registry, API prediction logs
-src/api.py         prediction API: GET /health, POST /predict (FastAPI)
-src/contract.py    booking inputs, checks and quote floor, shared by main.py and api.py
-src/registry.py    downloads the W&B model version with the alias prod
-scripts/sample_request.json  example /predict request (3 bookings; the smoke test sends it)
-scripts/monitoring_request.json  20 bookings: one request fills one batch of prediction logs
-scripts/fetch_prod_model.py  release step: alias prod -> one model version -> models/model.joblib
-scripts/smoke_test.py  checks a running API (local, Docker, Render): health, release commit and model, quotes
-src/load_data.py   reads the raw trips
-src/clean_data.py  cleaning rules and booking-time inputs
-src/validate.py    data checks: stops the run on bad data
-src/features.py    unfitted preprocessing recipe
-src/train.py       fits recipe and model (the only fit)
-src/evaluate.py    metrics for the quality gates
-src/infer.py       quotes new bookings
-src/utils.py       CSV and model read/write helpers
-tests/             one test file per module, the pipeline test, the image rules (test_docker.py), the release scripts and workflow rules; conftest.py turns W&B off
-.env.example       names of the W&B secrets and switches (copy to .env)
-.dvc/config.local.example  DagsHub login template for dvc pull (copy to .dvc/config.local)
-notebooks/         final_check_2024_03.ipynb (March, scored once)
-TEAM_BRIEF.md      team decisions and contracts
+.
+├── .github/workflows/
+│   ├── ci.yml               # every PR: lint, dvc.lock, pipeline, tests, image
+│   ├── deploy.yml           # release: guard, CI, image, Render; rollback by tag
+│   └── release-guard.yml    # a release tag must be on main
+├── config.yaml              # every setting: paths, cleaning, features, gates
+├── .env.example             # W&B secret and switch names (copy to .env)
+├── .dvc/config.local.example  # DagsHub login template (copy to config.local)
+├── environment.yml          # readable package list, source of the lock file
+├── conda-lock.yml           # exact packages per platform: laptop, CI, Docker
+├── Dockerfile               # API image: locked packages, serving code, model
+├── .dockerignore            # allow-list of the files the image may contain
+├── dvc.yaml / dvc.lock      # the pipeline as one DVC stage, md5 of each file
+├── data/                    # .dvc pointers in Git, CSVs on DagsHub (dvc pull)
+│   ├── raw/                 # January 2024 trips: train, validation, test
+│   ├── reference/           # taxi zone table (the API reads it too)
+│   ├── inference/           # February 2024 bookings, quoted as new ones
+│   ├── final_check/         # March 2024 trips, scored once
+│   └── processed/           # cleaned trips (generated)
+├── src/
+│   ├── main.py              # orchestrator: python -m src.main
+│   ├── config.py            # loads config.yaml
+│   ├── logger.py            # terminal and log file, one format
+│   ├── load_data.py         # reads the raw trips
+│   ├── clean_data.py        # cleaning rules, booking-time inputs
+│   ├── validate.py          # data checks: bad data stops the run
+│   ├── contract.py          # booking inputs and quote floor (pipeline and API)
+│   ├── features.py          # unfitted preprocessing recipe
+│   ├── train.py             # fits recipe and model (the only fit)
+│   ├── evaluate.py          # metrics for the quality gates
+│   ├── infer.py             # quotes new bookings
+│   ├── utils.py             # CSV and model read/write helpers
+│   ├── tracking.py          # W&B: runs, model registry, prediction logs
+│   ├── registry.py          # downloads the model version aliased prod
+│   └── api.py               # FastAPI: GET /health, POST /predict
+├── scripts/
+│   ├── fetch_prod_model.py  # release: prod -> one version -> model.joblib
+│   ├── smoke_test.py        # checks a running API: health, commit, quotes
+│   ├── sample_request.json  # 3 bookings (the smoke test sends them)
+│   └── monitoring_request.json  # 20 bookings: one batch of prediction logs
+├── notebooks/               # final_check_2024_03.ipynb (March, scored once)
+├── tests/                   # one file per module, plus pipeline, image,
+│                            # workflow and release-script rules; W&B off
+└── TEAM_BRIEF.md            # team decisions and contracts
 ```
+
+Generated and ignored by Git: the CSVs under `data/`, `models/model.joblib`, `reports/predictions.csv`, `logs/` and `wandb/`. The pipeline creates `data/processed/`, `models/`, `reports/` and `logs/` when it runs.
 
 ### Owners
 
