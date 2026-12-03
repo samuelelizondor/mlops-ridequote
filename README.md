@@ -18,7 +18,7 @@ Target level: pipeline. Training is reproducible and tested, CI runs the tests a
 
 ### Problem and baseline
 
-Riders get unreliable trip-time quotes because today's quote is one fixed median per zone pair: the same time at 8 a.m. on a Tuesday as at 10 p.m. on a Saturday. The product team feels this as complaints and cancelled bookings. The lookup's average error is 4.9 min for morning pickups and 5.2 min at midday, against 3.5 min late in the evening (January 2024 validation trips).
+Riders get unreliable trip-time quotes because today's quote is one fixed median per zone pair: the same time at 8 a.m. on a Tuesday as at 10 p.m. on a Saturday. The product team feels this as complaints and cancelled bookings. The lookup's average error is worst when riders are in a hurry: 4.9 min for morning pickups (6 to 10 a.m.) and 5.2 min at midday (10 a.m. to 4 p.m.), against 4.3 min at night (midnight to 6 a.m.), 4.4 min in the evening (4 to 8 p.m.) and 3.5 min late in the evening (8 p.m. to midnight) (January 2024 validation trips; the bands are `time_band_edges` in `config.yaml`).
 
 Baseline (today's lookup, built from training trips only, scored on the time-ordered validation split, January 2024): on-time quotes (within ±3 min) 53.0%, big misses (more than 10 min off) 10.0%, mae 4.56 min, bias -2.22 min (quotes run short).
 
@@ -45,7 +45,7 @@ Releases: 2.0.0 shipped a plain-mean baseline (the same gradient boosting with s
 
 ### Solution
 
-The rider sees an estimated trip time in minutes on the booking screen, to decide whether to book now and when to leave. The model predicts `duration_min` in real time on each quote request, using gradient boosting aimed slightly above the median (quantile 0.58), because short quotes are the pain.
+The rider sees an estimated trip time in minutes on the booking screen, to decide whether to book now and when to leave. The model predicts `duration_min` in real time on each quote request, using gradient boosting aimed slightly above the median (quantile 0.58), because short quotes are the pain. Quantile loss is the same absolute error the gates measure, weighted toward short quotes: a minute too short counts 0.58 and a minute too long counts 0.42, so when the model is unsure it leans a little long instead of short.
 
 Inputs, all known at booking: pickup and drop-off zone, requested pickup time and passenger count. Derived from these: zone distance, borough, airport flags and typical times per route and time of day, learned from training trips only.
 
@@ -70,6 +70,8 @@ Benefit (February 2024, preliminary, stand-in data): against today's lookup, mae
 Cost (estimates): about 105,000 EUR to build and release (131 person-days) and about 11,000 EUR to run in year one.
 
 Break-even scenario (assumptions: 3 EUR per completed booking, 300,000 bookings per month): about 3,200 extra completed bookings per month (+1.1 points) pays back in 12 months. The client tests this in a pilot where 10% of riders see the model's quotes, and stops if the gain is not reached.
+
+When this is not worth it: a notebook is enough for a one-off analysis, or when nobody acts on the quote in real time. The pipeline pays off when a model makes decisions every minute for real customers.
 
 | Risk | Mitigation |
 | --- | --- |
@@ -98,6 +100,7 @@ RideQuote's trip-time pipeline: one command loads, cleans, validates, splits by 
 
 | What | Link |
 | --- | --- |
+| Final presentation: video and slides (Google Drive) | [RideQuote final presentation](https://drive.google.com/drive/folders/1ymkJQVT1Inf6iSnvNRFQsmx8GZETftYa) |
 | Live API (Render): try it at `/docs` | [mlops-ridequote.onrender.com/docs](https://mlops-ridequote.onrender.com/docs) |
 | Experiment tracking and model registry (W&B) | [wandb.ai/samuelelizondor-mlops/mlops-ridequote](https://wandb.ai/samuelelizondor-mlops/mlops-ridequote) |
 | Data versions (DagsHub) | [dagshub.com/samuelelizondor/mlops-ridequote](https://dagshub.com/samuelelizondor/mlops-ridequote) |
@@ -162,6 +165,7 @@ curl -s -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json
 - No ML logic in the API: each booking is cleaned, validated and scored with the same functions and model as `python -m src.main`, so a live quote equals the batch quote of the same booking (tested).
 - The API serves `models/model.joblib` by default. With `MODEL_SOURCE=wandb` in `.env`, it serves the W&B version that carries the alias `prod` instead (`WANDB_MODEL_ALIAS` changes the alias).
 - Prediction logs: every quote is kept in memory with its booking, model version, correlation ID, time and latency. Once 20 are waiting (`api.log_batch_size` in `config.yaml`), they all go to W&B after the response, as the table `prediction_logs` in a run of job type `prediction-logs` (filter the project's runs by job type to see them). Stopping the API tries to send whatever is still waiting; on Render the container can stop before that upload finishes, so those last rows can be lost (it happened to the deploy smoke tests' quotes). Refused requests (422) log nothing.
+- Tracing a complaint back to its source: the quote's `X-Correlation-ID` finds its row in the W&B table `prediction_logs`, which names the model version; that version's metadata names the Git commit and the raw data md5 it was trained with (see the [Model card](#model-card)).
 - Logging never blocks or breaks a quote: without `WANDB_API_KEY`, or with W&B unreachable, the batch is dropped with a warning in the log. With `WANDB_MODE=disabled`, nothing is sent. A crash loses the rows still waiting: this is monitoring, not an audit record.
 
 ### Run in Docker
@@ -263,8 +267,10 @@ Application releases (Git tag, image tag) and model versions (W&B) are numbered 
 
 | Release | Date | Model (W&B) | W&B run | Validation (mae, on-time, big misses, bias) | Change |
 | --- | --- | --- | --- | --- | --- |
+| 1.0.0 | 2026-11-11 | none: a local `models/model.joblib`, before the W&B registry | none: before W&B tracking | 3.55 min, 58.6%, 5.4%, -0.86 | Part one: the batch pipeline (`python -m src.main`) with the quantile 0.58 model, quality gates and tests. No API, image or deployment, so no GitHub release |
 | 2.0.0 | 2026-12-03 | `trip_time_model:v1` | `01-hgb-mean-baseline` | 3.58 min, 58.3%, 5.5%, -0.93 | First release, the plain-mean baseline (`loss: squared_error`): DVC data, gated and tracked training, prediction API with prediction logs, Docker image, CI, and release to Render with rollback by tag. 1.0.0 was the part-one batch pipeline (no deployment) |
 | 2.1.0 | 2026-12-03 | `trip_time_model:v0` | `02-hgb-quantile-0.58-candidate` | 3.55 min, 58.6%, 5.4%, -0.86 | The quantile 0.58 candidate (`loss: quantile`), better than 2.0.0 on all four validation metrics. The file is identical to `v0`, first registered by an earlier run (`worldly-valley-1`): W&B reuses a version when the content is the same, so there is no `v2`, and `v0`'s metadata now names this run's commit |
+| 2.1.1 | 2026-12-03 | `trip_time_model:v0` | `02-hgb-quantile-0.58-candidate` | 3.55 min, 58.6%, 5.4%, -0.86 | Documentation and CI only, same model as 2.1.0: model card, rollback log with the rehearsal on the live service, a detect-secrets scan in CI, and the link to the final presentation |
 
 ### Structure
 
